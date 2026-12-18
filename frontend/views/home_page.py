@@ -18,6 +18,7 @@ from backend.shared.timer import (
 )
 
 from backend.functions.writting.ai.writing_analyzer import analyze_writing
+from backend.functions.writting.sample_translations import SAMPLE_TRANSLATIONS
 from backend.functions.writting.writing_content import (
     STRUCTURE_SENTENCE_TRANSLATIONS,
     load_sentence_structures,
@@ -268,6 +269,8 @@ def _render_dictation_practice():
         f"writing_dictation_submitted_{selected['number']}"
     ):
         _render_dictation_comparison(selected["sample"], copied)
+        st.subheader("Bản dịch tiếng Việt")
+        st.markdown(SAMPLE_TRANSLATIONS[selected["number"] - 1])
 
 
 def _word_tokens(text: str) -> list[str]:
