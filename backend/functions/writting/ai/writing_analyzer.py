@@ -1,8 +1,6 @@
 import json
 
-from backend.llms.groq_client import (
-    get_groq_llm
-)
+from backend.llms.groq_client import ask_groq
 
 
 def analyze_writing(text: str) -> dict:

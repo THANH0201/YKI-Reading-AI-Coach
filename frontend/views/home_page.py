@@ -1,4 +1,7 @@
 import sqlite3
+import difflib
+import html
+import re
 
 import streamlit as st
 from backend.functions.reading.models.exam_category import (
@@ -15,6 +18,12 @@ from backend.shared.timer import (
 )
 
 from backend.functions.writting.ai.writing_analyzer import analyze_writing
+from backend.functions.writting.writing_content import (
+    STRUCTURE_GROUPS,
+    load_sentence_structures,
+    load_writing_samples,
+    make_fill_exercise,
+)
 from views.exam_page import (
     render_exam,
     render_exam_results,
@@ -185,18 +194,310 @@ def _show_ingestion_result(result):
 def _render_writing_practice():
     st.title("Writing Practice")
     st.caption(
-        "Submit your Finnish text for an AI estimate of B1/B2 writing level, "
-        "spelling and grammar corrections, and sentence-structure suggestions. "
-        "This is practice feedback, not an official YKI score."
-    )
-    writing = st.text_area(
-        "Your Finnish writing",
-        height=250,
-        key="writing_content",
-        placeholder="Write or paste your Finnish text here...",
+        "Luyện bài mẫu, học 100 cấu trúc câu và nhận phân tích viết bằng AI."
     )
 
-    if st.button("Analyze Writing", key="analyze_writing"):
+    sample_tab, structure_tab, freeform_tab = st.tabs(
+        ["1. Bài mẫu & chép chính tả", "2. 100 cấu trúc", "3. Tự luyện viết"]
+    )
+
+    with sample_tab:
+        _render_dictation_practice()
+    with structure_tab:
+        _render_structure_practice()
+    with freeform_tab:
+        _render_freeform_writing()
+
+
+def _render_dictation_practice():
+    samples = load_writing_samples()
+    if not samples:
+        st.warning("Không tìm thấy bài mẫu trong README.")
+        return
+
+    st.subheader("Chọn chủ đề")
+    st.session_state.setdefault("writing_selected_day", 1)
+    sample_labels = {
+        sample["number"]: f"Ngày {sample['number']} — {sample['topic']}"
+        for sample in samples
+    }
+    selected_day = st.selectbox(
+        "Danh sách chủ đề",
+        list(sample_labels),
+        index=min(
+            max(st.session_state["writing_selected_day"] - 1, 0),
+            len(samples) - 1,
+        ),
+        format_func=lambda number: sample_labels[number],
+        key="writing_topic_select",
+    )
+    st.session_state["writing_selected_day"] = selected_day
+
+    selected = next(
+        (
+            sample
+            for sample in samples
+            if sample["number"] == st.session_state["writing_selected_day"]
+        ),
+        samples[0],
+    )
+
+    st.divider()
+    st.subheader(f"Ngày {selected['number']}: {selected['title']}")
+    st.caption(f"Chủ đề: {selected['topic']}")
+
+    st.markdown("**Bài mẫu**")
+    st.markdown(selected["sample"])
+
+    copied = st.text_area(
+        "Chép lại toàn bộ bài mẫu",
+        height=260,
+        key=f"writing_dictation_{selected['number']}",
+        placeholder="Nhìn bài mẫu, sau đó chép lại ở đây...",
+    )
+
+    if st.button(
+        "Nộp bài chính tả",
+        key=f"writing_submit_dictation_{selected['number']}",
+        use_container_width=True,
+    ):
+        st.session_state[f"writing_dictation_submitted_{selected['number']}"] = True
+        st.rerun()
+
+    if st.session_state.get(
+        f"writing_dictation_submitted_{selected['number']}"
+    ):
+        _render_dictation_comparison(selected["sample"], copied)
+
+
+def _word_tokens(text: str) -> list[str]:
+    return re.findall(r"\w+|[^\w]+", text, flags=re.UNICODE)
+
+
+def _render_diff_segments(model_text: str, copied_text: str):
+    model_tokens = _word_tokens(model_text)
+    copied_tokens = _word_tokens(copied_text)
+    matcher = difflib.SequenceMatcher(
+        None,
+        model_tokens,
+        copied_tokens,
+        autojunk=False,
+    )
+
+    model_parts = []
+    copied_parts = []
+    mismatch_count = 0
+
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        model_segment = "".join(model_tokens[i1:i2])
+        copied_segment = "".join(copied_tokens[j1:j2])
+        if tag == "equal":
+            model_parts.append(html.escape(model_segment))
+            copied_parts.append(html.escape(copied_segment))
+        elif tag == "delete":
+            mismatch_count += 1
+            model_parts.append(
+                f'<span style="background:#fecaca;color:#991b1b;text-decoration:line-through">'
+                f"{html.escape(model_segment)}</span>"
+            )
+        elif tag == "insert":
+            mismatch_count += 1
+            copied_parts.append(
+                f'<span style="background:#bbf7d0;color:#166534">'
+                f"{html.escape(copied_segment)}</span>"
+            )
+        else:
+            mismatch_count += 1
+            model_parts.append(
+                f'<span style="background:#fecaca;color:#991b1b;text-decoration:line-through">'
+                f"{html.escape(model_segment)}</span>"
+            )
+            copied_parts.append(
+                f'<span style="background:#bbf7d0;color:#166534">'
+                f"{html.escape(copied_segment)}</span>"
+            )
+
+    model_html = "".join(model_parts)
+    copied_html = "".join(copied_parts)
+    return model_html, copied_html, mismatch_count
+
+
+def _render_dictation_comparison(model_text: str, copied_text: str):
+    if not copied_text.strip():
+        st.warning("Hãy nhập bài chép chính tả trước khi nộp.")
+        return
+
+    model_html, copied_html, mismatch_count = _render_diff_segments(
+        model_text,
+        copied_text,
+    )
+
+    normalized_model = re.sub(r"\s+", " ", model_text).strip()
+    normalized_copied = re.sub(r"\s+", " ", copied_text).strip()
+    if normalized_model == normalized_copied:
+        st.success("Chính xác! Bạn đã chép đúng toàn bộ bài mẫu.")
+    else:
+        st.warning(f"Phát hiện {mismatch_count} đoạn khác nhau.")
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Bài mẫu**")
+        st.markdown(
+            f'<div style="white-space:pre-wrap">{model_html}</div>',
+            unsafe_allow_html=True,
+        )
+    with right:
+        st.markdown("**Bài bạn chép**")
+        st.markdown(
+            f'<div style="white-space:pre-wrap">{copied_html}</div>',
+            unsafe_allow_html=True,
+        )
+    st.caption("Đỏ = nội dung bị thiếu hoặc khác; xanh = nội dung bạn đã thêm.")
+
+
+@st.fragment
+def _render_structure_practice():
+    structures = load_sentence_structures()
+    if len(structures) != 100:
+        st.warning(
+            f"README hiện có {len(structures)} cấu trúc hợp lệ, cần đủ 100 câu."
+        )
+
+    st.subheader("Quiz 100 cấu trúc")
+    filtered = structures
+    structure_labels = {
+        item["number"]: f"{item['structure']} — {item['meaning']}"
+        for item in filtered
+    }
+    quiz_index = st.session_state.setdefault("writing_quiz_index", 0)
+    quiz_index = quiz_index % len(filtered)
+    selected_from_dropdown = st.selectbox(
+        "100 cấu trúc cần nhớ",
+        [item["number"] for item in filtered],
+        index=quiz_index,
+        format_func=lambda number: structure_labels[number],
+        key="writing_structure_dropdown_all",
+    )
+    selected_dropdown_index = next(
+        index
+        for index, item in enumerate(filtered)
+        if item["number"] == selected_from_dropdown
+    )
+    if selected_dropdown_index != quiz_index:
+        st.session_state["writing_quiz_index"] = selected_dropdown_index
+    quiz_index = selected_dropdown_index
+    st.session_state["writing_quiz_index"] = quiz_index
+    selected = filtered[quiz_index]
+    blank_text, answer = make_fill_exercise(selected["structure"])
+
+    st.progress((quiz_index + 1) / len(filtered))
+    st.caption(f"Thẻ {quiz_index + 1}/{len(filtered)}")
+
+    st.markdown(
+        f"""
+        <div style="border:1px solid #bfdbfe;border-radius:16px;padding:24px;
+        background:#f8fbff;margin:8px 0 16px 0;">
+          <div style="color:#2563eb;font-weight:600;">Cấu trúc số {selected['number']}</div>
+          <div style="font-size:22px;font-weight:700;margin:10px 0;">
+          ## {selected['number']}. {blank_text}
+          </div>
+          <div style="color:#64748b;">Nhóm: {selected['group']}</div>
+          <div style="color:#64748b;margin-top:6px;">Nghĩa: {selected['meaning']}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    distractor_indexes = [
+        (quiz_index + 7) % len(structures),
+        (quiz_index + 29) % len(structures),
+        (quiz_index + 53) % len(structures),
+    ]
+    options = [answer]
+    for candidate_index in distractor_indexes:
+        candidate = structures[candidate_index]
+        _, candidate_answer = make_fill_exercise(candidate["structure"])
+        if candidate_answer not in options:
+            options.append(candidate_answer)
+    if len(options) < 4:
+        for candidate in structures:
+            _, candidate_answer = make_fill_exercise(candidate["structure"])
+            if candidate_answer not in options:
+                options.append(candidate_answer)
+            if len(options) == 4:
+                break
+
+    offset = selected["number"] % 4
+    options = options[offset:] + options[:offset]
+
+    answer_key = f"writing_quiz_answer_{selected['number']}"
+    chosen = st.radio(
+        "Chọn cụm từ điền vào ___",
+        options,
+        index=None,
+        key=answer_key,
+    )
+
+    if chosen is not None:
+        if chosen == answer:
+            st.success("Đúng!")
+        else:
+            st.error(f"Sai. Đáp án đúng: **{answer}**")
+
+    def go_to_previous_structure():
+        current_index = st.session_state.get("writing_quiz_index", 0)
+        next_index = max(current_index - 1, 0)
+        st.session_state["writing_quiz_index"] = next_index
+        st.session_state["writing_structure_dropdown_all"] = (
+            filtered[next_index]["number"]
+        )
+
+    def go_to_next_structure():
+        current_index = st.session_state.get("writing_quiz_index", 0)
+        next_index = min(
+            current_index + 1,
+            len(filtered) - 1,
+        )
+        st.session_state["writing_quiz_index"] = next_index
+        st.session_state["writing_structure_dropdown_all"] = (
+            filtered[next_index]["number"]
+        )
+
+    prev_col, next_col = st.columns(2)
+    with prev_col:
+        if st.button(
+            "← Câu trước",
+            key="writing_quiz_previous",
+            use_container_width=True,
+            disabled=quiz_index == 0,
+            on_click=go_to_previous_structure,
+        ):
+            pass
+    with next_col:
+        if st.button(
+            "Câu tiếp theo →",
+            key="writing_quiz_next",
+            use_container_width=True,
+            disabled=quiz_index >= len(filtered) - 1,
+            on_click=go_to_next_structure,
+        ):
+            pass
+
+
+def _render_freeform_writing():
+    st.subheader("Tự luyện viết")
+    st.caption(
+        "Gửi bài viết tiếng Phần Lan để nhận đánh giá B1/B2, lỗi chính tả, "
+        "ngữ pháp và gợi ý cải thiện câu."
+    )
+    writing = st.text_area(
+        "Bài viết tiếng Phần Lan",
+        height=250,
+        key="writing_content",
+        placeholder="Viết hoặc dán bài viết tiếng Phần Lan của bạn...",
+    )
+
+    if st.button("Phân tích bài viết", key="analyze_writing", use_container_width=True):
         st.session_state["writing_analysis_result"] = analyze_writing(writing)
         st.session_state["writing_analysis_text"] = writing
 
@@ -208,16 +509,16 @@ def _render_writing_practice():
         return
 
     analysis = result["analysis"]
-    st.subheader(f"Estimated level: {analysis['estimated_level']}")
+    st.subheader(f"Ước tính cấp độ: {analysis['estimated_level']}")
     st.write(analysis["assessment"])
 
     if analysis["strengths"]:
-        st.markdown("**Strengths**")
+        st.markdown("**Điểm mạnh**")
         for strength in analysis["strengths"]:
             st.markdown(f"- {strength}")
 
     if analysis["corrections"]:
-        st.markdown("**Spelling and grammar corrections**")
+        st.markdown("**Chính tả và ngữ pháp**")
         for correction in analysis["corrections"]:
             st.markdown(
                 f"- `{correction['original']}` → "
@@ -225,10 +526,10 @@ def _render_writing_practice():
                 f"{correction['explanation']}"
             )
     else:
-        st.info("No clear spelling or grammar errors were identified.")
+        st.info("Không phát hiện lỗi chính tả hoặc ngữ pháp rõ ràng.")
 
     if analysis["sentence_suggestions"]:
-        st.markdown("**Sentence structure and vocabulary suggestions**")
+        st.markdown("**Gợi ý cấu trúc câu và từ vựng**")
         for suggestion in analysis["sentence_suggestions"]:
             st.markdown(
                 f"- `{suggestion['original']}` → "
@@ -236,7 +537,7 @@ def _render_writing_practice():
                 f"{suggestion['explanation']}"
             )
 
-    st.markdown("**Suggested revision**")
+    st.markdown("**Bản viết lại gợi ý**")
     st.write(analysis["revised_text"])
 
 
