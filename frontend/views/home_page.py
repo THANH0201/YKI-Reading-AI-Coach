@@ -19,7 +19,7 @@ from backend.shared.timer import (
 
 from backend.functions.writting.ai.writing_analyzer import analyze_writing
 from backend.functions.writting.writing_content import (
-    STRUCTURE_GROUPS,
+    STRUCTURE_SENTENCE_TRANSLATIONS,
     load_sentence_structures,
     load_writing_samples,
     make_fill_exercise,
@@ -388,7 +388,10 @@ def _render_structure_practice():
     quiz_index = selected_dropdown_index
     st.session_state["writing_quiz_index"] = quiz_index
     selected = filtered[quiz_index]
-    blank_text, answer = make_fill_exercise(selected["structure"])
+    blank_text, answer = make_fill_exercise(
+        selected["structure"],
+        selected["number"],
+    )
 
     st.progress((quiz_index + 1) / len(filtered))
     st.caption(f"Thẻ {quiz_index + 1}/{len(filtered)}")
@@ -399,7 +402,7 @@ def _render_structure_practice():
         background:#f8fbff;margin:8px 0 16px 0;">
           <div style="color:#2563eb;font-weight:600;">Cấu trúc số {selected['number']}</div>
           <div style="font-size:22px;font-weight:700;margin:10px 0;">
-          ## {selected['number']}. {blank_text}
+          {selected['number']}. {blank_text}
           </div>
           <div style="color:#64748b;">Nhóm: {selected['group']}</div>
           <div style="color:#64748b;margin-top:6px;">Nghĩa: {selected['meaning']}</div>
@@ -416,12 +419,18 @@ def _render_structure_practice():
     options = [answer]
     for candidate_index in distractor_indexes:
         candidate = structures[candidate_index]
-        _, candidate_answer = make_fill_exercise(candidate["structure"])
+        _, candidate_answer = make_fill_exercise(
+            candidate["structure"],
+            candidate["number"],
+        )
         if candidate_answer not in options:
             options.append(candidate_answer)
     if len(options) < 4:
         for candidate in structures:
-            _, candidate_answer = make_fill_exercise(candidate["structure"])
+            _, candidate_answer = make_fill_exercise(
+                candidate["structure"],
+                candidate["number"],
+            )
             if candidate_answer not in options:
                 options.append(candidate_answer)
             if len(options) == 4:
@@ -443,6 +452,10 @@ def _render_structure_practice():
             st.success("Đúng!")
         else:
             st.error(f"Sai. Đáp án đúng: **{answer}**")
+        st.caption(
+            "Nghĩa cả câu: "
+            f"{STRUCTURE_SENTENCE_TRANSLATIONS[selected['number'] - 1]}"
+        )
 
     def go_to_previous_structure():
         current_index = st.session_state.get("writing_quiz_index", 0)
