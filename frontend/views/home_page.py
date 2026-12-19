@@ -2,6 +2,7 @@ import sqlite3
 import difflib
 import html
 import re
+from urllib.parse import quote
 
 import streamlit as st
 from backend.functions.reading.models.exam_category import (
@@ -20,10 +21,14 @@ from backend.shared.timer import (
 from backend.functions.writting.ai.writing_analyzer import analyze_writing
 from backend.functions.writting.sample_translations import SAMPLE_TRANSLATIONS
 from backend.functions.writting.writing_content import (
+    STRUCTURE_SENTENCES,
     STRUCTURE_SENTENCE_TRANSLATIONS,
+    STRUCTURE_WORD_HINTS,
     load_sentence_structures,
     load_writing_samples,
-    make_fill_exercise,
+)
+from backend.functions.reading.tools.translation_tool import (
+    translate_finnish_to_vietnamese,
 )
 from views.exam_page import (
     render_exam,
@@ -248,7 +253,17 @@ def _render_dictation_practice():
     st.caption(f"Chủ đề: {selected['topic']}")
 
     st.markdown("**Bài mẫu**")
-    st.markdown(selected["sample"])
+    st.markdown(
+        _render_clickable_sample(selected["sample"]),
+        unsafe_allow_html=True,
+    )
+    clicked_word = st.query_params.get("writing_word")
+    if clicked_word:
+        translation = translate_finnish_to_vietnamese(clicked_word)
+        if translation.get("error"):
+            st.warning(translation["error"])
+        else:
+            st.info(f"**{clicked_word}**: {translation['translation']}")
 
     copied = st.text_area(
         "Chép lại toàn bộ bài mẫu",
@@ -271,6 +286,30 @@ def _render_dictation_practice():
         _render_dictation_comparison(selected["sample"], copied)
         st.subheader("Bản dịch tiếng Việt")
         st.markdown(SAMPLE_TRANSLATIONS[selected["number"] - 1])
+
+
+def _render_clickable_sample(sample: str) -> str:
+    parts = []
+    tokens = re.findall(
+        r"[^\W\d_]+(?:[-'][^\W\d_]+)*|[^\w]+",
+        sample.replace("**", ""),
+        flags=re.UNICODE,
+    )
+    for token in tokens:
+        if re.fullmatch(r"[^\W\d_]+(?:[-'][^\W\d_]+)*", token, flags=re.UNICODE):
+            word = quote(token, safe="")
+            parts.append(
+                f'<a href="?writing_word={word}" '
+                f'style="color:#2563eb;text-decoration:underline;">'
+                f"{html.escape(token)}</a>"
+            )
+        else:
+            parts.append(html.escape(token))
+    return (
+        '<div style="white-space:pre-wrap;line-height:1.8;">'
+        + "".join(parts)
+        + "</div>"
+    )
 
 
 def _word_tokens(text: str) -> list[str]:
@@ -358,6 +397,14 @@ def _render_dictation_comparison(model_text: str, copied_text: str):
     st.caption("Đỏ = nội dung bị thiếu hoặc khác; xanh = nội dung bạn đã thêm.")
 
 
+def _normalize_quiz_sentence(sentence: str) -> str:
+    return re.sub(
+        r"\s+",
+        " ",
+        sentence.strip().rstrip(".,!?").casefold(),
+    )
+
+
 @st.fragment
 def _render_structure_practice():
     structures = load_sentence_structures()
@@ -391,74 +438,53 @@ def _render_structure_practice():
     quiz_index = selected_dropdown_index
     st.session_state["writing_quiz_index"] = quiz_index
     selected = filtered[quiz_index]
-    blank_text, answer = make_fill_exercise(
-        selected["structure"],
-        selected["number"],
-    )
 
     st.progress((quiz_index + 1) / len(filtered))
     st.caption(f"Thẻ {quiz_index + 1}/{len(filtered)}")
+    sentence_translation = STRUCTURE_SENTENCE_TRANSLATIONS[
+        selected["number"] - 1
+    ]
+    word_hints = STRUCTURE_WORD_HINTS[selected["number"] - 1]
 
     st.markdown(
         f"""
         <div style="border:1px solid #bfdbfe;border-radius:16px;padding:24px;
         background:#f8fbff;margin:8px 0 16px 0;">
           <div style="color:#2563eb;font-weight:600;">Cấu trúc số {selected['number']}</div>
-          <div style="font-size:22px;font-weight:700;margin:10px 0;">
-          {selected['number']}. {blank_text}
-          </div>
           <div style="color:#64748b;">Nhóm: {selected['group']}</div>
-          <div style="color:#64748b;margin-top:6px;">Nghĩa: {selected['meaning']}</div>
+          <div style="color:#64748b;margin-top:6px;">Cấu trúc: {selected['meaning']}</div>
+          <div style="border-top:1px solid #bfdbfe;margin-top:16px;padding-top:12px;">
+            <strong>Câu hỏi — viết câu tiếng Phần Lan hoàn chỉnh:</strong>
+            <div style="margin-top:6px;">{sentence_translation}</div>
+          </div>
+          <div style="border-top:1px solid #bfdbfe;margin-top:12px;padding-top:12px;">
+            <strong>Từ gợi ý ở dạng nguyên mẫu:</strong>
+            <div style="margin-top:6px;">{word_hints}</div>
+          </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    distractor_indexes = [
-        (quiz_index + 7) % len(structures),
-        (quiz_index + 29) % len(structures),
-        (quiz_index + 53) % len(structures),
-    ]
-    options = [answer]
-    for candidate_index in distractor_indexes:
-        candidate = structures[candidate_index]
-        _, candidate_answer = make_fill_exercise(
-            candidate["structure"],
-            candidate["number"],
-        )
-        if candidate_answer not in options:
-            options.append(candidate_answer)
-    if len(options) < 4:
-        for candidate in structures:
-            _, candidate_answer = make_fill_exercise(
-                candidate["structure"],
-                candidate["number"],
-            )
-            if candidate_answer not in options:
-                options.append(candidate_answer)
-            if len(options) == 4:
-                break
-
-    offset = selected["number"] % 4
-    options = options[offset:] + options[:offset]
-
-    answer_key = f"writing_quiz_answer_{selected['number']}"
-    chosen = st.radio(
-        "Chọn cụm từ điền vào ___",
-        options,
-        index=None,
-        key=answer_key,
+    user_answer = st.text_area(
+        "Viết toàn bộ câu tiếng Phần Lan",
+        height=110,
+        key=f"writing_quiz_answer_{selected['number']}",
+        placeholder="Tự sắp xếp từ gợi ý và chia từ cho đúng ngữ pháp...",
     )
 
-    if chosen is not None:
-        if chosen == answer:
-            st.success("Đúng!")
+    if st.button(
+        "Kiểm tra câu",
+        key=f"writing_quiz_check_{selected['number']}",
+        use_container_width=True,
+    ):
+        normalized_user_answer = _normalize_quiz_sentence(user_answer)
+        correct_answer = STRUCTURE_SENTENCES[selected["number"] - 1]
+        normalized_correct_answer = _normalize_quiz_sentence(correct_answer)
+        if normalized_user_answer == normalized_correct_answer:
+            st.success("Chính xác! Bạn đã hoàn thành câu đúng.")
         else:
-            st.error(f"Sai. Đáp án đúng: **{answer}**")
-        st.caption(
-            "Nghĩa cả câu: "
-            f"{STRUCTURE_SENTENCE_TRANSLATIONS[selected['number'] - 1]}"
-        )
+            st.error(f"Chưa đúng. Câu hoàn chỉnh: **{correct_answer}**")
 
     def go_to_previous_structure():
         current_index = st.session_state.get("writing_quiz_index", 0)
